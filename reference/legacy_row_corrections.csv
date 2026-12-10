@@ -1,0 +1,12 @@
+Country,Agency,Rating,Outlook,Date,Action,Reason
+Bahamas,Moody's,A3,Negative,2025-04-01,removed,Bahamas was B1 Positive (fxempire 2025-04-07); A3 is not a Bahamas rating
+Hungary,Moody's,Ba3,Stable,2018-11-01,removed,No Moody's action; Hungary was Baa3 (2016) until Baa2 (2019)
+Hungary,Moody's,B1,Stable,2025-07-01,removed,Hungary was Baa2 Negative; B1 is not a Hungary rating
+Mozambique,Fitch,AA-,Stable,2013-05-01,removed,Mozambique was rated B by Fitch; AA- is impossible
+Mozambique,Fitch,AA-,Stable,2014-05-01,removed,Mozambique was rated B by Fitch; AA- is impossible
+United Kingdom,Moody's,B3,Negative watch,2022-02-01,removed,UK was Aa3 at Moody's; B3 is impossible
+Peru,Fitch,B+,Stable,2021-10-01,corrected to BBB Stable,Fitch cut Peru BBB+ to BBB in Oct 2021; B+ was a typo
+Bolivia,S&P,CCC-,Negative,2017-07-01,removed,Bolivia was BB at S&P until the BB- cut in May 2018
+Turkey,Moody's,Ba3,Negative,2015-12-01,removed,Turkey was Baa3 at Moody's until Jul 2016 review; no Dec 2015 action
+South Korea,S&P,AA-,Stable,2026-07-01,removed,S&P has kept Korea at AA since Aug 2016 (affirmed Apr 2026)
+Barbados,Moody's,C,Stable,2026-04-01,removed,Barbados was B2 at Moody's; no default in 2026

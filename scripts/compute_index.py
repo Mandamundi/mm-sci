@@ -219,15 +219,40 @@ def load_agency_file(path: str) -> pd.DataFrame:
     return df.dropna(subset=["BaseScore"])
 
 
+def resolve_same_date_actions(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Keep one row per (Agency, Date).
+
+    Legacy (theglobaleconomy) rows are dated to the month, and some months
+    hold two actions by one agency (e.g. Korea S&P Dec 1997: BBB- then B+).
+    That source's order within a month is inconsistent, so the later action
+    is taken to be the one furthest from the agency's previous rating, i.e.
+    where the month ended up (Korea Dec 1997: B+; Russia Aug 1998: CCC;
+    Kenya Jan 2026: B3). Ties keep the first row in file order.
+
+    The result must not depend on unrelated rows: the old unstable sort let
+    the winner flip whenever a row was added, which rewrote history.
+    """
+    df = df.sort_values("Date", kind="mergesort")
+    keep = []
+    for _, g in df.groupby("Agency", sort=False):
+        prev = None
+        for _, same in g.groupby("Date", sort=True):
+            if len(same) == 1 or prev is None:
+                pick = same.index[0]
+            else:
+                pick = (same["AdjScore"] - prev).abs().idxmax()
+            keep.append(pick)
+            prev = df.at[pick, "AdjScore"]
+    return df.loc[sorted(keep, key=lambda i: (df.at[i, "Date"], i))]
+
+
 def build_monthly_series(df: pd.DataFrame) -> tuple:
     """
     Forward-fill daily → resample to month-end.
     Returns (df_base_m, df_adj_m) — one column per agency.
     """
-    df_clean = (
-        df.sort_values("Date")
-          .drop_duplicates(subset=["Agency", "Date"], keep="last")
-    )
+    df_clean = resolve_same_date_actions(df)
     df_base_pivot = df_clean.pivot(index="Date", columns="Agency", values="BaseScore")
     df_adj_pivot  = df_clean.pivot(index="Date", columns="Agency", values="AdjScore")
 
@@ -245,30 +270,38 @@ def build_monthly_series(df: pd.DataFrame) -> tuple:
     return df_base_m, df_adj_m
 
 
-def compute_inverse_mad_weights(df_monthly: pd.DataFrame) -> dict:
+WEIGHT_WARMUP_MONTHS = 24   # equal weights until this many multi-agency months exist
+
+
+def compute_inverse_mad_weights(df_monthly: pd.DataFrame) -> pd.DataFrame:
     """
-    Inverse-MAD weights: agencies that persistently diverge from the
-    leave-one-out median are down-weighted. Fully data-driven.
+    Point-in-time inverse-MAD weights, one row per month.
+
+    Agencies that persistently diverge from the leave-one-out median of the
+    other agencies are down-weighted. The weights for month t use only months
+    up to and including t, so a month's index value never changes once later
+    data arrives (history stays fixed). Until a country has
+    WEIGHT_WARMUP_MONTHS months rated by at least two agencies, all agencies
+    are weighted equally, because a MAD estimated on a handful of months is noise.
     """
-    subset = df_monthly[AGENCIES].copy()
-    subset = subset[subset.notna().sum(axis=1) >= 2]
-    mad_scores = {}
+    sub = df_monthly[AGENCIES]
+    multi = sub.notna().sum(axis=1) >= 2
+
+    inv = {}
     for agency in AGENCIES:
-        col = subset[agency].dropna()
-        if col.empty:
-            mad_scores[agency] = np.nan
-            continue
-        others = subset.loc[col.index, [a for a in AGENCIES if a != agency]]
-        mad_scores[agency] = (col - others.median(axis=1)).abs().mean()
-    inv = {
-        a: (1.0 / v if not (np.isnan(v) or v == 0) else 1.0)
-        for a, v in mad_scores.items()
-    }
-    total = sum(inv.values())
-    return {a: w / total for a, w in inv.items()}
+        others = sub[[a for a in AGENCIES if a != agency]].median(axis=1)
+        dev = (sub[agency] - others).abs().where(multi & sub[agency].notna())
+        mad = dev.fillna(0).cumsum() / dev.notna().cumsum().replace(0, np.nan)
+        inv[agency] = (1.0 / mad).where(mad.notna() & (mad != 0), 1.0)
+
+    w = pd.DataFrame(inv, index=sub.index)
+    w = w.div(w.sum(axis=1), axis=0)
+    warm = multi.cumsum() < WEIGHT_WARMUP_MONTHS
+    w.loc[warm, :] = 1.0 / len(AGENCIES)
+    return w
 
 
-def weighted_mean_row(row: pd.Series, weights: dict) -> float:
+def weighted_mean_row(row: pd.Series, weights: pd.Series) -> float:
     avail = {a: row[a] for a in AGENCIES if a in row.index and not np.isnan(row[a])}
     if not avail:
         return np.nan
@@ -276,15 +309,22 @@ def weighted_mean_row(row: pd.Series, weights: dict) -> float:
     return sum(weights[a] * v for a, v in avail.items()) / total_w
 
 
+def _weighted_series(df: pd.DataFrame, weights: pd.DataFrame) -> pd.Series:
+    return pd.Series(
+        [weighted_mean_row(df.loc[t, AGENCIES], weights.loc[t]) for t in df.index],
+        index=df.index,
+    )
+
+
 def build_sci_index(df_base_m: pd.DataFrame, df_adj_m: pd.DataFrame,
-                    weights: dict) -> pd.DataFrame:
+                    weights: pd.DataFrame) -> pd.DataFrame:
     base_cols = df_base_m[AGENCIES]
     return pd.DataFrame(
         {
             **{a: df_base_m[a] for a in AGENCIES},
             "Simple Mean":        base_cols.mean(axis=1),
-            "Weighted Mean":      base_cols.apply(weighted_mean_row, axis=1, weights=weights),
-            "Weighted + Outlook": df_adj_m[AGENCIES].apply(weighted_mean_row, axis=1, weights=weights),
+            "Weighted Mean":      _weighted_series(df_base_m, weights),
+            "Weighted + Outlook": _weighted_series(df_adj_m, weights),
             "N_Agencies":         base_cols.notna().sum(axis=1),
         },
         index=df_base_m.index,
